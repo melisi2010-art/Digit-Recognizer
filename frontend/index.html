@@ -1,0 +1,199 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Draw a handwritten digit and let a convolutional neural network recognize it.">
+  <title>Handwritten Digit Recognizer</title>
+  <style>
+    :root { --bg:#f6f6f3; --fg:#1d1d1b; --muted:#6a6a64; --card:#fff; --border:#d9d9d2; --accent:#2f6fed; --error:#c0392b; }
+    @media (prefers-color-scheme: dark) {
+      :root { --bg:#161615; --fg:#ecece8; --muted:#9a9a94; --card:#202020; --border:#38382f; --accent:#6b9bff; --error:#ff7b6b; }
+    }
+    * { box-sizing: border-box; }
+    body { margin:0; background:var(--bg); color:var(--fg); font:16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+    main { max-width:760px; margin:0 auto; padding:24px 16px 40px; }
+    h1 { font-size:24px; margin:0 0 4px; }
+    .sub { color:var(--muted); margin:0 0 20px; }
+    .layout { display:grid; grid-template-columns:repeat(auto-fit, minmax(290px, 1fr)); gap:16px; }
+    .card { background:var(--card); border:1px solid var(--border); border-radius:12px; padding:16px; }
+    .card h2 { font-size:13px; text-transform:uppercase; letter-spacing:.06em; color:var(--muted); margin:0 0 12px; }
+    #canvas { display:block; width:280px; height:280px; background:#000; border-radius:8px; cursor:crosshair; touch-action:none; max-width:100%; }
+    .buttons { display:flex; gap:8px; margin-top:12px; }
+    button { font:inherit; padding:8px 18px; border-radius:8px; border:1px solid var(--border); background:var(--card); color:var(--fg); cursor:pointer; }
+    button.primary { background:var(--accent); border-color:var(--accent); color:#fff; font-weight:600; }
+    button:disabled { opacity:.55; cursor:not-allowed; }
+    #digit { font-size:84px; font-weight:700; line-height:1; color:var(--accent); min-height:84px; }
+    #confidence { color:var(--muted); margin:6px 0 14px; }
+    #error { color:var(--error); margin:6px 0 14px; display:none; }
+    .row { display:flex; align-items:center; gap:8px; font-size:13px; margin:3px 0; }
+    .row b { width:12px; }
+    .track { flex:1; height:10px; background:var(--border); border-radius:5px; overflow:hidden; }
+    .fill { height:100%; width:0; background:var(--accent); transition:width .2s; }
+    .row span { width:46px; text-align:right; color:var(--muted); }
+  </style>
+</head>
+<body>
+<main>
+  <h1>Handwritten Digit Recognizer</h1>
+  <p class="sub">Draw a digit from 0 to 9, then press Recognize.</p>
+
+  <div class="layout">
+    <section class="card">
+      <h2>Draw here</h2>
+      <canvas id="canvas" width="280" height="280" aria-label="Drawing canvas"></canvas>
+      <div class="buttons">
+        <button id="clearBtn" type="button">Clear</button>
+        <button id="recognizeBtn" type="button" class="primary">Recognize</button>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>Prediction</h2>
+      <div id="digit">–</div>
+      <div id="confidence">Draw a digit and press Recognize.</div>
+      <div id="error" role="alert"></div>
+      <div id="bars"></div>
+    </section>
+  </div>
+</main>
+
+<script>
+(function () {
+  "use strict";
+
+  var BRUSH_SIZE = 20;
+  var canvas = document.getElementById("canvas");
+  var ctx = canvas.getContext("2d");
+  var clearBtn = document.getElementById("clearBtn");
+  var recognizeBtn = document.getElementById("recognizeBtn");
+  var digitEl = document.getElementById("digit");
+  var confEl = document.getElementById("confidence");
+  var errorEl = document.getElementById("error");
+  var barsEl = document.getElementById("bars");
+
+  function resetCanvas() {
+    ctx.fillStyle = "#000000";
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.strokeStyle = "#ffffff";
+    ctx.lineWidth = BRUSH_SIZE;
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+  }
+  resetCanvas();
+
+  var drawing = false;
+  var last = null;
+  function point(e) {
+    var rect = canvas.getBoundingClientRect();
+    return {
+      x: (e.clientX - rect.left) * canvas.width / rect.width,
+      y: (e.clientY - rect.top) * canvas.height / rect.height
+    };
+  }
+  canvas.addEventListener("pointerdown", function (e) {
+    e.preventDefault();
+    drawing = true;
+    last = point(e);
+    canvas.setPointerCapture(e.pointerId);
+    ctx.beginPath();
+    ctx.moveTo(last.x, last.y);
+    ctx.lineTo(last.x + 0.01, last.y);
+    ctx.stroke();
+  });
+  canvas.addEventListener("pointermove", function (e) {
+    if (!drawing) return;
+    e.preventDefault();
+    var p = point(e);
+    ctx.beginPath();
+    ctx.moveTo(last.x, last.y);
+    ctx.lineTo(p.x, p.y);
+    ctx.stroke();
+    last = p;
+  });
+  function stopDrawing() { drawing = false; last = null; }
+  canvas.addEventListener("pointerup", stopDrawing);
+  canvas.addEventListener("pointercancel", stopDrawing);
+  canvas.addEventListener("lostpointercapture", stopDrawing);
+
+  for (var i = 0; i < 10; i++) {
+    var row = document.createElement("div");
+    row.className = "row";
+    row.innerHTML = '<b>' + i + '</b><div class="track"><div class="fill" id="fill' + i +
+      '"></div></div><span id="pct' + i + '">0%</span>';
+    barsEl.appendChild(row);
+  }
+
+  function setBars(probabilities) {
+    for (var i = 0; i < 10; i++) {
+      var p = probabilities && typeof probabilities[i] === "number" ? probabilities[i] : 0;
+      document.getElementById("fill" + i).style.width = (p * 100) + "%";
+      document.getElementById("pct" + i).textContent = (p * 100).toFixed(0) + "%";
+    }
+  }
+  function showError(message) {
+    errorEl.textContent = message;
+    errorEl.style.display = "block";
+    digitEl.textContent = "–";
+    confEl.textContent = "";
+    setBars(null);
+  }
+  function showResult(result) {
+    errorEl.style.display = "none";
+    digitEl.textContent = String(result.predicted_digit);
+    confEl.textContent = "Confidence: " + (result.confidence * 100).toFixed(1) + "%";
+    setBars(result.probabilities);
+  }
+  function clearAll() {
+    resetCanvas();
+    errorEl.style.display = "none";
+    digitEl.textContent = "–";
+    confEl.textContent = "Draw a digit and press Recognize.";
+    setBars(null);
+  }
+  clearBtn.addEventListener("click", clearAll);
+
+  function isBlank() {
+    var pixels = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+    for (var i = 0; i < pixels.length; i += 4) {
+      if (pixels[i] > 0) return false;
+    }
+    return true;
+  }
+
+  async function recognize() {
+    if (isBlank()) {
+      showError("Please draw a digit first.");
+      return;
+    }
+
+    recognizeBtn.disabled = true;
+    recognizeBtn.textContent = "Recognizing…";
+    errorEl.style.display = "none";
+    try {
+      var response = await fetch("/predict", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ image: canvas.toDataURL("image/png") })
+      });
+      var result = await response.json();
+      if (!response.ok) throw new Error(result.error || "Prediction request failed.");
+      if (!Number.isInteger(result.predicted_digit) || result.predicted_digit < 0 ||
+          result.predicted_digit > 9 || !Array.isArray(result.probabilities) ||
+          result.probabilities.length !== 10 || typeof result.confidence !== "number") {
+        throw new Error("The backend returned an unexpected result.");
+      }
+      showResult(result);
+    } catch (error) {
+      showError("Prediction failed: " + (error.message || "Could not reach the backend."));
+      console.error(error);
+    } finally {
+      recognizeBtn.disabled = false;
+      recognizeBtn.textContent = "Recognize";
+    }
+  }
+  recognizeBtn.addEventListener("click", recognize);
+})();
+</script>
+</body>
+</html>
